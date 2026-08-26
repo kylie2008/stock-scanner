@@ -1,0 +1,25 @@
+name: 股票买卖点自动扫描
+on:
+  schedule:
+    # 工作日 15:35 收盘后执行（北京时间）
+    - cron: '35 7 * * 1-5'
+  workflow_dispatch: # 支持手动触发测试
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 设置Python环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+      - name: 运行扫描脚本
+        run: python main.py
+        env:
+          # 这里的密钥后面在仓库设置里添加，不用写明文
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
