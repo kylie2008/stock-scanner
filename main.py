@@ -1,4 +1,4 @@
-import akshare as ak
+import yfinance as yf
 import pandas as pd
 import numpy as np
 import talib as ta
@@ -27,11 +27,9 @@ WHITE_DRAWDOWN_LOOKBACK = 34
 WHITE_DRAWDOWN_ATR = 4.5
 WHITE_BLUE_WINDOW = 12
 
-# 内存缓存：key=(code,period)，避免同一周期重复推送
 last_signals = {}
 
 def send_telegram_msg(text):
-    """推送消息到Telegram"""
     TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
     TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -46,11 +44,9 @@ def send_telegram_msg(text):
         print(f"❌ 推送失败: {e}")
 
 def calc_kdj(df, length):
-    """复刻Pine Script的KDJ算法"""
-    low_min = ta.MIN(df['low'], timeperiod=length)
-    high_max = ta.MAX(df['high'], timeperiod=length)
-    rsv = np.where(high_max - low_min == 0, 50, 100 * (df['close'] - low_min) / (high_max - low_min))
-
+    low_min = ta.MIN(df['Low'], timeperiod=length)
+    high_max = ta.MAX(df['High'], timeperiod=length)
+    rsv = np.where(high_max - low_min == 0, 50, 100 * (df['Close'] - low_min) / (high_max - low_min))
     k = np.zeros_like(rsv)
     d = np.zeros_like(rsv)
     k[0]=50
@@ -61,52 +57,47 @@ def calc_kdj(df, length):
     j = 3 * k - 2 * d
     return k, d, j
 
-def get_stock_data_with_retry(code, period, max_retry=2, timeout=5):
-    """【新增】带重试+超时，解决GitHub网络连接中断"""
+def get_stock_data_with_retry(code, period, max_retry=2):
     for retry in range(max_retry):
         try:
+            ticker = yf.Ticker(code)
             if period == "daily":
-                df = ak.stock_us_daily(symbol=code, adjust="qfq")
+                df = ticker.history(period="150d", interval="1d")
             elif period == "4h":
-                df = ak.stock_us_hourly(symbol=code, period="4hour", adjust="qfq")
+                df = ticker.history(period="60d", interval="1h")
             else:
                 return None
+            df = df.reset_index()
             if not df.empty and len(df)>=120:
                 return df
             else:
                 print(f"{code} 数据量不足，重试 {retry+1}/{max_retry}")
-                time.sleep(1)
+                time.sleep(1.2)
         except Exception as e:
             print(f"{code} 获取异常 重试{retry+1}/{max_retry} : {e}")
-            time.sleep(1)
+            time.sleep(1.2)
     print(f"⚠️ {code} 多次获取失败，跳过")
     return None
 
 def get_stock_signal(code, period):
-    """单只股票计算买卖信号 period: daily / 4h"""
     df = get_stock_data_with_retry(code, period)
     if df is None:
         return None, None
-    df = df.reset_index(drop=True)
+    close = df['Close'].values
+    open_p = df['Open'].values
+    high = df['High'].values
+    low = df['Low'].values
 
-    close = df['close'].values
-    open_p = df['open'].values
-    high = df['high'].values
-    low = df['low'].values
-
-    # 1. 计算EMA彩带
     fast_ema = ta.EMA(close, FAST_EMA_LEN)
     slow_ema = ta.EMA(close, SLOW_EMA_LEN)
     mid_sma = ta.SMA(close, MIDDLE_SMA_LEN)
     is_bull_ribbon = fast_ema >= slow_ema
     is_bear_ribbon = ~is_bull_ribbon
 
-    # 2. KDJ计算
     k_val, d_val, j_val = calc_kdj(df, KDJ_LEN)
     yellow_k = j_val > YELLOW_J_THRESHOLD
     blue_k = j_val < BLUE_J_THRESHOLD
 
-    # 3. 白K逻辑
     white_atr = ta.ATR(high, low, close, WHITE_ATR_LEN)
     ribbon_lower = np.minimum(fast_ema, slow_ema)
     bear_context = is_bear_ribbon & (fast_ema < np.roll(fast_ema,1)) & (slow_ema <= np.roll(slow_ema,1)) & (close < fast_ema) & (close < slow_ema)
@@ -140,7 +131,6 @@ def get_stock_signal(code, period):
         raw_white_k[i] = white_start[i] | cont
     white_k = raw_white_k & ~yellow_k & ~blue_k
 
-    # 4. 买卖点核心逻辑（严格收盘确认，和TV告警完全一致）
     cond_bw = blue_k | white_k
     cond_yellow = yellow_k
 
